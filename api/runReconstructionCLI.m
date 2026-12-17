@@ -93,7 +93,12 @@ elseif strcmpi(settings.ReconstructionTarget, 'T1')
     disp("Running T1 reconstruction....")
     result = runT1FittingReconstruction();
 
+elseif strcmpi(settings.ReconstructionTarget, 'T2Prep')
+    disp("Running T2-Prep reconstruction....")
+    result = runT2PrepFittingReconstruction(MRFParams);
+
 end
+
 end
 
 function options = parseOptions(varargin)
