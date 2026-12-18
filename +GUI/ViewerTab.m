@@ -59,6 +59,9 @@ classdef ViewerTab < handle
         AdvancedCorrelationTab
         AdvancedBlandAltmanTab
         AdvancedExportTab
+        AdvancedSliceTab
+        AdvancedSliceButton
+        AdvancedSliceExportButton
         AdvancedStatsButton
         AdvancedCorrelationButton
         AdvancedBlandAltmanButton
@@ -1306,7 +1309,17 @@ classdef ViewerTab < handle
                 obj.AdvancedStatsTab = uitab(obj.AdvancedTabGroup, 'Title', 'ROI Stats');
                 obj.AdvancedCorrelationTab = uitab(obj.AdvancedTabGroup, 'Title', 'Correlation');
                 obj.AdvancedBlandAltmanTab = uitab(obj.AdvancedTabGroup, 'Title', 'Bland-Altman');
+                obj.AdvancedSliceTab = uitab(obj.AdvancedTabGroup, 'Title', 'Slice Variation');
                 obj.AdvancedExportTab = uitab(obj.AdvancedTabGroup, 'Title', 'Export');
+
+                obj.AdvancedSliceButton = uibutton(obj.AdvancedSliceTab, ...
+                    'Text', 'Plot Slice Variation', ...
+                    'Tooltip', 'Plot mean ROI T1/T2 across all slices (one series per ROI)', ...
+                    'ButtonPushedFcn', @(src,event)obj.plotSliceVariation());
+
+                obj.AdvancedSliceExportButton = uibutton(obj.AdvancedSliceTab, ...
+                    'Text', 'Export Plot (TIFF)', ...
+                    'ButtonPushedFcn', @(src,event)obj.exportSliceVariationTIFF());
 
                 obj.AdvancedStatsButton = uibutton(obj.AdvancedStatsTab, ...
                     'Text', 'Show All Map Stats', ...
@@ -1336,11 +1349,13 @@ classdef ViewerTab < handle
                 obj.AdvancedStatsTab.Title, ...
                 obj.AdvancedCorrelationTab.Title, ...
                 obj.AdvancedBlandAltmanTab.Title, ...
+                obj.AdvancedSliceTab.Title, ...
                 obj.AdvancedExportTab.Title};
             tabHandles = { ...
                 obj.AdvancedStatsTab, ...
                 obj.AdvancedCorrelationTab, ...
                 obj.AdvancedBlandAltmanTab, ...
+                obj.AdvancedSliceTab, ...
                 obj.AdvancedExportTab};
 
             tabIdx = find(strcmpi(tabTitles, targetTab), 1);
@@ -1383,6 +1398,14 @@ classdef ViewerTab < handle
                 obj.AdvancedBlandAltmanButton.Position = [btnX btnY btnW btnH];
             end
 
+            if ~isempty(obj.AdvancedSliceButton) && isvalid(obj.AdvancedSliceButton)
+                obj.AdvancedSliceButton.Position = [btnX btnY+22 btnW btnH];
+            end
+
+            if ~isempty(obj.AdvancedSliceExportButton) && isvalid(obj.AdvancedSliceExportButton)
+                obj.AdvancedSliceExportButton.Position = [btnX btnY-22 btnW btnH];
+            end
+
             if ~isempty(obj.AdvancedExportButton) && isvalid(obj.AdvancedExportButton)
                 obj.AdvancedExportButton.Position = [btnX btnY+22 btnW btnH];
             end
@@ -1407,6 +1430,9 @@ classdef ViewerTab < handle
             obj.AdvancedCorrelationTab = [];
             obj.AdvancedBlandAltmanTab = [];
             obj.AdvancedExportTab = [];
+            obj.AdvancedSliceTab = [];
+            obj.AdvancedSliceButton = [];
+            obj.AdvancedSliceExportButton = [];
             obj.AdvancedStatsButton = [];
             obj.AdvancedCorrelationButton = [];
             obj.AdvancedBlandAltmanButton = [];
@@ -1834,6 +1860,124 @@ classdef ViewerTab < handle
                 sprintf('Combined plots exported to:\n%s', outFile), ...
                 'Export Plots', ...
                 'Icon','success');
+        end
+
+        function plotSliceVariation(obj, outFile)
+            % Plot mean ROI value per slice; saves a 300 dpi TIFF if outFile is given
+            if nargin < 2
+                outFile = '';
+            end
+            if isempty(obj.Parent.ROIs) || isempty(obj.Parent.MRFData)
+                uialert(obj.Parent.Fig, ...
+                    'Load MRF data and draw at least one ROI first.', ...
+                    'Slice variation', 'Icon','warning');
+                return
+            end
+
+            rois = obj.Parent.ROIs;
+            plane = obj.Parent.getROIPlane(rois(1));
+            inPlane = arrayfun(@(r)strcmp(obj.Parent.getROIPlane(r), plane), rois);
+            rois = rois(inPlane);
+
+            data = obj.Parent.MRFData;
+            nSlices = obj.Parent.getSliceCountForData(data, plane);
+            sliceNums = 1:nSlices;
+
+            mapIdxs = [obj.findMapIndexForMetric('mrf','t1'), obj.findMapIndexForMetric('mrf','t2')];
+            labels = {'T_1 (s)', 'T_2 (s)'};
+            valid = ~isnan(mapIdxs);
+            if ~any(valid)
+                nMaps = 1;
+                if ndims(data) >= 4
+                    nMaps = size(data, 4);
+                end
+                mapIdxs = 1:nMaps;
+                labels = arrayfun(@(k)sprintf('Map %d', k), mapIdxs, 'UniformOutput', false);
+                if numel(obj.Parent.MapNames) >= nMaps
+                    labels = obj.Parent.MapNames(1:nMaps);
+                end
+                valid = true(1, nMaps);
+            end
+            mapIdxs = mapIdxs(valid);
+            labels = labels(valid);
+
+            nPlots = numel(mapIdxs);
+            fig = obj.createPublicationFigure('Slice Variation', [100 100 max(900, 32*nSlices+260)*nPlots 600]);
+            if ~isempty(outFile)
+                fig.Visible = 'off';
+            end
+            tl = tiledlayout(fig, 1, nPlots, 'TileSpacing', 'loose', 'Padding', 'compact');
+            colors = [0.00 0.45 0.74; 0.85 0.33 0.10; 0.50 0.50 0.50; ...
+                      0.93 0.69 0.13; 0.15 0.25 0.65; 0.47 0.67 0.19; ...
+                      0.49 0.18 0.56; 0.30 0.75 0.93];
+            centerSlice = ceil(nSlices/2);
+            legendNames = arrayfun(@(k)sprintf('ROI %d', k), 1:numel(rois), 'UniformOutput', false);
+
+            for p = 1:nPlots
+                ax = nexttile(tl);
+                obj.styleAxesForPublication(ax);
+                ax.FontSize = 18;
+                grid(ax, 'off');
+                allMeans = [];
+                for r = 1:numel(rois)
+                    means = nan(1, nSlices);
+                    for s = sliceNums
+                        img = obj.Parent.extractImage(data, plane, s, mapIdxs(p));
+                        means(s) = obj.Parent.computeROIStats(img, rois(r)).Mean;
+                    end
+                    c = colors(mod(r-1, size(colors,1)) + 1, :);
+                    plot(ax, sliceNums, means, 'o', ...
+                        'MarkerSize', 5, 'LineWidth', 1.0, ...
+                        'Color', c, 'MarkerEdgeColor', c, 'MarkerFaceColor', c, ...
+                        'DisplayName', legendNames{r});
+                    allMeans = [allMeans, means]; %#ok<AGROW>
+                end
+                xline(ax, centerSlice, '--', 'Color', [0.85 0.1 0.1], ...
+                    'LineWidth', 1.5, 'HandleVisibility', 'off');
+
+                xlabel(ax, 'Slice #', 'FontWeight', 'bold', 'FontSize', 18, 'Color', 'k');
+                ylabel(ax, labels{p}, 'FontWeight', 'bold', 'FontSize', 18, 'Color', 'k');
+                title(ax, sprintf('(%s)', char('A' + p - 1)), ...
+                    'FontWeight', 'bold', 'FontSize', 18, 'Color', 'k', ...
+                    'HorizontalAlignment', 'left', 'Units', 'normalized', ...
+                    'Position', [0 1.02 0]);
+                xlim(ax, [0.5, nSlices + 0.5]);
+                ax.XTick = sliceNums;
+                if nSlices > 20
+                    ax.XTick = unique([1, 5:5:nSlices, nSlices]);
+                end
+                yLo = min(allMeans, [], 'omitnan');
+                yHi = max(allMeans, [], 'omitnan');
+                yPad = max((yHi - yLo) * 0.1, eps);
+                if isfinite(yLo) && isfinite(yHi)
+                    ylim(ax, [max(0, yLo - yPad), yHi + yPad]);
+                end
+                if p == nPlots
+                    lgd = legend(ax, 'Location', 'eastoutside', 'Box', 'off');
+                    lgd.FontSize = 18;
+                    lgd.TextColor = 'k';
+                end
+            end
+
+            if ~isempty(outFile)
+                try
+                    exportgraphics(fig, outFile, 'Resolution', 300);
+                    uialert(obj.Parent.Fig, sprintf('Saved:\n%s', outFile), ...
+                        'Slice variation', 'Icon', 'success');
+                catch err
+                    uialert(obj.Parent.Fig, err.message, 'Slice variation', 'Icon', 'error');
+                end
+                delete(fig);
+            end
+        end
+
+        function exportSliceVariationTIFF(obj)
+            [fileName, dirName] = uiputfile('*.tiff', 'Save slice variation plot', ...
+                'MRF_SliceVariation.tiff');
+            if isequal(fileName, 0)
+                return
+            end
+            obj.plotSliceVariation(fullfile(dirName, fileName));
         end
 
         function mapIdx = findMapIndexForMetric(obj, datasetType, metric, mrfFallbackIdx)
